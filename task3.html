@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Task 3 — Music Generation with AI (Demo)</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; margin: 20px; max-width:900px; }
+    h1 { font-size: 1.4rem; margin-bottom: 0.2rem; }
+    .card { border: 1px solid #ddd; padding: 12px; border-radius: 8px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.03); }
+    label { display:block; margin-top:8px; margin-bottom:4px; font-weight:600; }
+    textarea { width:100%; min-height:90px; font-family: monospace; }
+    .row { display:flex; gap:8px; margin-top:8px; }
+    button { padding:8px 12px; border-radius:6px; border:1px solid #888; background:#f6f6f6; cursor:pointer; }
+    button.primary { background: #1e88e5; color: white; border-color: #166bb4; }
+    #log { white-space:pre-wrap; font-family:monospace; background:#fafafa; padding:8px; border-radius:6px; border:1px dashed #eee; max-height:180px; overflow:auto; }
+  </style>
+</head>
+<body>
+  <h1>✅ TASK 3: Music Generation with AI — Demo (HTML)</h1>
+
+  <div class="card">
+    <strong>Overview</strong>
+    <p>
+      This page demonstrates the pipeline from the task:
+      <ol>
+        <li>Collect / provide a seed melody (you can type a short melody as pitches or use an uploaded MIDI — this demo uses a typed seed for simplicity).</li>
+        <li>Preprocess seed into a NoteSequence format.</li>
+        <li>Use a pretrained MusicRNN (Magenta.js) to generate a continuation.</li>
+        <li>Convert the generated sequence to MIDI, play it, and allow download.</li>
+      </ol>
+    </p>
+  </div>
+
+  <div class="card">
+    <label for="seed">Seed melody (simple text format):</label>
+    <p style="margin:0">Type a short melody as comma-separated pitch-duration pairs. Example: <code>60:0.5,62:0.5,64:1</code> (MIDI pitch : duration in beats)</p>
+    <textarea id="seed">60:0.5,62:0.5,64:1</textarea>
+
+    <div class="row">
+      <label style="margin-top:8px">Generation parameters:</label>
+    </div>
+    <div style="display:flex; gap:10px; align-items:center;">
+      <div>
+        <label>Steps (how many 16th notes to generate)</label>
+        <input id="steps" type="number" value="64" min="8" max="512" />
+      </div>
+      <div>
+        <label>Temperature (creativity)</label>
+        <input id="temp" type="number" value="1.1" step="0.1" min="0.1" max="2.5" />
+      </div>
+      <div>
+        <label>Beats per minute (BPM)</label>
+        <input id="bpm" type="number" value="90" min="40" max="200" />
+      </div>
+    </div>
+
+    <div class="row" style="margin-top:10px;">
+      <button id="btnGenerate" class="primary">Generate (Magenta MusicRNN)</button>
+      <button id="btnPlay">Play Generated</button>
+      <button id="btnDownload">Download MIDI</button>
+      <button id="btnReset">Reset / Clear</button>
+    </div>
+
+    <h4 style="margin-top:12px">Log / status</h4>
+    <div id="log">Ready. Click Generate to start (first run will load a model ~few MB).</div>
+  </div>
+
+  <div class="card">
+    <strong>Notes</strong>
+    <ul>
+      <li>If you want to train your own model: collect many MIDI files, convert them to NoteSequence format, and train a MusicVAE / MusicRNN using Python + TensorFlow + Magenta. This demo only uses a pre-trained model to generate music quickly.</li>
+      <li>To use uploaded MIDI as seed you'd need to parse it and extract melody (possible but omitted here for brevity).</li>
+    </ul>
+  </div>
+
+  <!-- Include Magenta.js and Tone.js from CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/@magenta/music@1.21.0/build/magenta.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.39/Tone.js"></script>
+
+  <script>
+    // Short helper to log messages
+    function appendLog(msg) {
+      const log = document.getElementById('log');
+      log.textContent += '\\n' + msg;
+      log.scrollTop = log.scrollHeight;
+    }
+
+    // Build a basic NoteSequence object from the seed text area
+    function parseSeedText(seedText, bpm) {
+      // seedText format: "60:0.5,62:0.5,64:1"
+      const parts = seedText.split(',').map(s => s.trim()).filter(Boolean);
+      let currentTime = 0.0;
+      const notes = [];
+      for (let p of parts) {
+        const [pitchStr, durStr] = p.split(':').map(x => x.trim());
+        const pitch = parseInt(pitchStr, 10);
+        const dur = parseFloat(durStr);
+        if (Number.isFinite(pitch) && Number.isFinite(dur)) {
+          notes.push({ pitch, startTime: currentTime, endTime: currentTime + dur, velocity: 80 });
+          currentTime += dur;
+        }
+      }
+      // NoteSequence fields used by Magenta.js
+      return {
+        ticksPerQuarter: 220,
+        totalTime: currentTime,
+        tempos: [{ time: 0, qpm: bpm }],
+        timeSignatures: [{ time: 0, numerator: 4, denominator: 4 }],
+        notes
+      };
+    }
+
+    // Convert Magenta NoteSequence to a downloadable MIDI blob
+    async function noteSequenceToMidiBlob(ns) {
+      // magenta provides sequences to midi via sequencesProtoToMidi in some builds.
+      // We'll use magenta's built-in function to convert to MIDI bytes
+      const midiBytes = window.magenta.sequenceProtoToMidi(ns);
+      // midiBytes is a Uint8Array
+      const blob = new Blob([midiBytes], { type: 'audio/midi' });
+      return blob;
+    }
+
+    // Initialize the MusicRNN model (pretrained checkpoint)
+    const CHECKPOINT =
+      'https://storage.googleapis.com/magentadata/js/checkpoints/music_rnn/basic_rnn';
+
+    let musicRnn = null;
+    async function ensureModelLoaded() {
+      if (musicRnn) return musicRnn;
+      appendLog('Loading MusicRNN model (this may take a few seconds)...');
+      musicRnn = new window.magenta.MusicRNN(CHECKPOINT);
+      await musicRnn.initialize();
+      appendLog('Model loaded.');
+      return musicRnn;
+    }
+
+    // Generate continuation using the MusicRNN
+    async function generateFromSeed(seedSequence, steps, temperature) {
+      await ensureModelLoaded();
+      appendLog('Quantizing seed...');
+      // quantize uses stepsPerQuarter, choose 4 (16th notes)
+      const stepsPerQuarter = 4;
+      const qSeed = window.magenta.sequences.quantizeNoteSequence(seedSequence, stepsPerQuarter);
+
+      appendLog('Requesting continuation from model...');
+      const rnnSteps = steps; // steps correspond to quantized steps
+      const r = await musicRnn.continueSequence(qSeed, rnnSteps, temperature);
+      appendLog('Unquantizing generated sequence...');
+      const unq = window.magenta.sequences.unquantizeSequence(r);
+      return unq;
+    }
+
+    // Playback using Tone.js and magenta Player (magenta provides a Player too)
+    let player = null;
+    function playNoteSequence(ns) {
+      // stop existing
+      if (player && player.isPlaying && player.stop) {
+        player.stop();
+      }
+      player = new window.magenta.Player(false, { run: Tone.Transport.start });
+      // Set tempo if present
+      const bpm = (ns.tempos && ns.tempos[0] && ns.tempos[0].qpm) || 90;
+      Tone.Transport.bpm.value = bpm;
+      player.start(ns);
+      appendLog('Playing (BPM: ' + bpm + ')');
+    }
+
+    // Wire up UI
+    document.getElementById('btnGenerate').addEventListener('click', async () => {
+      try {
+        const seedText = document.getElementById('seed').value.trim();
+        const steps = parseInt(document.getElementById('steps').value, 10) || 64;
+        const temp = parseFloat(document.getElementById('temp').value) || 1.0;
+        const bpm = parseInt(document.getElementById('bpm').value, 10) || 90;
+
+        if (!seedText) { appendLog('Please enter a seed melody.'); return; }
+
+        appendLog('Parsing seed...');
+        const seedSeq = parseSeedText(seedText, bpm);
+        appendLog('Seed parsed: totalTime=' + seedSeq.totalTime + 's, notes=' + seedSeq.notes.length);
+
+        appendLog('Generating...');
+        const generatedSeq = await generateFromSeed(seedSeq, steps, temp);
+        window.__lastGenerated = generatedSeq; // store globally for play & download
+        appendLog('Generation finished. Generated totalTime=' + generatedSeq.totalTime.toFixed(2) + 's, notes=' + (generatedSeq.notes?generatedSeq.notes.length:0));
+
+        // Auto-play
+        playNoteSequence(generatedSeq);
+      } catch (e) {
+        console.error(e);
+        appendLog('Error: ' + e.message);
+      }
+    });
+
+    document.getElementById('btnPlay').addEventListener('click', () => {
+      const seq = window.__lastGenerated;
+      if (!seq) {
+        appendLog('No generated sequence available. Click Generate first.');
+        return;
+      }
+      playNoteSequence(seq);
+    });
+
+    document.getElementById('btnDownload').addEventListener('click', async () => {
+      const seq = window.__lastGenerated;
+      if (!seq) { appendLog('No generated sequence to download.'); return; }
+      appendLog('Converting to MIDI...');
+      try {
+        const blob = await noteSequenceToMidiBlob(seq);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'generated_music.mid';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+        appendLog('Download started: generated_music.mid');
+      } catch (err) {
+        console.error(err);
+        appendLog('MIDI conversion failed: ' + err.message);
+      }
+    });
+
+    document.getElementById('btnReset').addEventListener('click', () => {
+      document.getElementById('seed').value = '';
+      document.getElementById('log').textContent = 'Ready.';
+      window.__lastGenerated = null;
+      if (player && player.stop) player.stop();
+    });
+
+    // On page load: quick instruction
+    appendLog('Demo ready. Enter a seed melody and click Generate.');
+  </script>
+</body>
+</html>

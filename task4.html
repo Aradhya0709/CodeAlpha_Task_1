@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Task 4 — Object Detection & Tracking</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 20px; }
+  #container { position: relative; display: inline-block; }
+  video, canvas { border-radius: 8px; }
+  video { transform: scaleX(-1); } /* mirror for webcam */
+  canvas { position: absolute; left: 0; top: 0; }
+  #log { margin-top: 10px; padding: 6px; background: #f4f4f4; border-radius: 6px; font-family: monospace; }
+</style>
+</head>
+<body>
+<h2>✅ Task 4: Object Detection & Tracking (Demo)</h2>
+<div id="container">
+  <video id="video" width="640" height="480" autoplay muted></video>
+  <canvas id="canvas" width="640" height="480"></canvas>
+</div>
+<div id="log">Loading model...</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.9.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
+<script>
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const log = document.getElementById('log');
+
+let model;
+let tracker = {};
+let nextId = 1;
+const maxLostFrames = 15;
+
+// Start webcam
+async function startCamera() {
+  const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+  video.srcObject = stream;
+  return new Promise(res => video.onloadedmetadata = res);
+}
+
+// Centroid distance
+function distance(c1, c2) {
+  return Math.sqrt(Math.pow(c1[0]-c2[0],2) + Math.pow(c1[1]-c2[1],2));
+}
+
+// Update tracker
+function updateTracker(detections) {
+  let updated = {};
+  let used = new Set();
+
+  // Match existing IDs
+  for (let id in tracker) {
+    let bestMatch = null, bestDist = Infinity;
+    const oldCentroid = tracker[id].centroid;
+    detections.forEach((det, idx) => {
+      if (used.has(idx)) return;
+      const newCentroid = [(det.bbox[0]+det.bbox[2]/2), (det.bbox[1]+det.bbox[3]/2)];
+      const dist = distance(oldCentroid, newCentroid);
+      if (dist < 50 && dist < bestDist) {
+        bestDist = dist;
+        bestMatch = idx;
+      }
+    });
+    if (bestMatch != null) {
+      const det = detections[bestMatch];
+      updated[id] = {
+        ...det,
+        centroid: [(det.bbox[0]+det.bbox[2]/2), (det.bbox[1]+det.bbox[3]/2)],
+        lost: 0
+      };
+      used.add(bestMatch);
+    } else {
+      tracker[id].lost++;
+      if (tracker[id].lost <= maxLostFrames) updated[id] = tracker[id];
+    }
+  }
+
+  // Register new IDs
+  detections.forEach((det, idx) => {
+    if (!used.has(idx)) {
+      updated[nextId++] = {
+        ...det,
+        centroid: [(det.bbox[0]+det.bbox[2]/2), (det.bbox[1]+det.bbox[3]/2)],
+        lost: 0
+      };
+    }
+  });
+
+  tracker = updated;
+}
+
+// Draw detections
+function drawDetections() {
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  ctx.font = "14px Arial";
+  ctx.strokeStyle = "lime";
+  ctx.lineWidth = 2;
+  ctx.fillStyle = "yellow";
+
+  for (let id in tracker) {
+    const obj = tracker[id];
+    const [x,y,w,h] = obj.bbox;
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.stroke();
+    ctx.fillText(`${obj.class} #${id} (${(obj.score*100).toFixed(1)}%)`, x, y>10?y-5:10);
+  }
+}
+
+// Main loop
+async function detectFrame() {
+  const predictions = await model.detect(video, 20);
+  updateTracker(predictions);
+  drawDetections();
+  requestAnimationFrame(detectFrame);
+}
+
+// Load model and start
+(async () => {
+  await startCamera();
+  model = await cocoSsd.load();
+  log.textContent = "Model loaded. Detecting & tracking...";
+  detectFrame();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>FAQ Chatbot</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #f4f4f4;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+        }
+        .chat-container {
+            width: 400px;
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0px 0px 10px rgba(0,0,0,0.2);
+        }
+        .chat-box {
+            height: 300px;
+            overflow-y: auto;
+            border: 1px solid #ccc;
+            padding: 10px;
+            margin-bottom: 10px;
+        }
+        .user {
+            color: blue;
+            font-weight: bold;
+        }
+        .bot {
+            color: green;
+            font-weight: bold;
+        }
+        input, button {
+            padding: 8px;
+            font-size: 14px;
+        }
+    </style>
+</head>
+<body>
+    <div class="chat-container">
+        <h2>FAQ Chatbot</h2>
+        <div class="chat-box" id="chatBox"></div>
+        <input type="text" id="userInput" placeholder="Ask a question..." size="25">
+        <button onclick="getResponse()">Send</button>
+    </div>
+
+    <script>
+        const faqs = [
+            { question: "What is your name?", answer: "I am the FAQ Chatbot." },
+            { question: "How can I contact support?", answer: "You can contact support at support@example.com." },
+            { question: "What is your return policy?", answer: "You can return any item within 30 days of purchase." },
+            { question: "Where are you located?", answer: "We are located in New York City." }
+        ];
+
+        function preprocess(text) {
+            return text.toLowerCase().replace(/[^a-z0-9 ]/g, "");
+        }
+
+        function cosineSimilarity(vecA, vecB) {
+            const dotProduct = vecA.reduce((sum, a, i) => sum + a * vecB[i], 0);
+            const magnitudeA = Math.sqrt(vecA.reduce((sum, a) => sum + a * a, 0));
+            const magnitudeB = Math.sqrt(vecB.reduce((sum, b) => sum + b * b, 0));
+            return dotProduct / (magnitudeA * magnitudeB);
+        }
+
+        function textToVector(text, vocabulary) {
+            const words = preprocess(text).split(" ");
+            return vocabulary.map(word => words.filter(w => w === word).length);
+        }
+
+        function getBestMatch(userQuestion) {
+            const vocab = [...new Set(faqs.flatMap(f => preprocess(f.question).split(" ")))];
+            const userVec = textToVector(userQuestion, vocab);
+            let bestMatch = { score: -1, answer: "Sorry, I don't understand the question." };
+
+            faqs.forEach(faq => {
+                const faqVec = textToVector(faq.question, vocab);
+                const similarity = cosineSimilarity(userVec, faqVec);
+                if (similarity > bestMatch.score) {
+                    bestMatch = { score: similarity, answer: faq.answer };
+                }
+            });
+
+            return bestMatch.answer;
+        }
+
+        function getResponse() {
+            const input = document.getElementById("userInput").value;
+            if (!input.trim()) return;
+
+            const chatBox = document.getElementById("chatBox");
+            chatBox.innerHTML += `<div class="user">You: ${input}</div>`;
+            const answer = getBestMatch(input);
+            chatBox.innerHTML += `<div class="bot">Bot: ${answer}</div>`;
+            chatBox.scrollTop = chatBox.scrollHeight;
+            document.getElementById("userInput").value = "";
+        }
+    </script>
+</body>
+</html>
